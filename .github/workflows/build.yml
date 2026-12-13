@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rozpakuj szop.zip
+        run: |
+          for z in szop.zip zbychu-szop-pwa.zip; do if [ -f "$z" ]; then unzip -oq "$z" -x '.github/*'; fi; done
+          chmod +x android/gradlew
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: node build.mjs
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: dist }
+
+  pages:
+    needs: web
+    runs-on: ubuntu-latest
+    continue-on-error: true   # Pages może być wyłączone (np. prywatne repo na darmowym koncie)
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  apk:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rozpakuj szop.zip
+        run: |
+          for z in szop.zip zbychu-szop-pwa.zip; do if [ -f "$z" ]; then unzip -oq "$z" -x '.github/*'; fi; done
+          chmod +x android/gradlew
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk zbychu.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: zbychu-apk, path: zbychu.apk }
+      - name: Publish release "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest zbychu.apk --title "Zbychu (najnowszy build)" --notes "APK do instalacji na Androidzie. Build z ${GITHUB_SHA::7}."
